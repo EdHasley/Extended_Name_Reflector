@@ -162,7 +162,78 @@ static void run_module(CPacketStream* stream, int codec,unsigned module,
     auto* end=stream->front(); stream->pop(); assert(end->IsLastPacket()); delete end;
     stream->Close(); assert(stream->IsEmpty()); stream->Unlock();
 }
+// Exercise the real stream input timeline and the actual MMDVM queue cache.
+static void loss_test() {
+    TestClient client(CODEC_AMBEPLUS);
+    CCallsign call("AF0WX"), rpt("XLX999"); rpt.SetModule('A');
+    CDvHeaderPacket header(call,call,rpt,rpt,777,0);
+    header.SetModuleId('A');
+    CPacketStream stream;
+    CDmrmmdvmStreamCacheItem cache;
+    const auto input=source(CODEC_AMBEPLUS,0);
+    assert(stream.Open(header,&client));
+    cache.Begin(header);
+    // Drop 1, 4, 5; duplicate 7; deliver old 6 after 8; wrap 20 -> 0.
+    const unsigned arrivals[]={0,2,3,6,7,7,8,6,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23};
+    const unsigned accepted[]={0,2,3,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23};
+    const unsigned emitted[]={8,11,14,17,20,23};
+    std::vector<unsigned> received,bursts;
+    unsigned k=0;
+    for(unsigned n:arrivals) {
+        dstar_dvframe dv{}; std::memcpy(dv.AMBE,input[n].data(),9);
+        stream.Push(new CDvFramePacket(&dv,777,n%21));
+        while(!stream.empty()) {
+            auto* f=static_cast<CDvFramePacket*>(stream.front()); stream.pop();
+            assert(k<sizeof(accepted)/sizeof(*accepted));
+            unsigned pos=accepted[k++];
+            assert(pos==n);
+            assert(f->GetDmrPacketId()==(pos/3)%6 && f->GetDmrPacketSubid()==pos%3+1);
+            received.push_back(pos);
+            if(cache.Accept(*f)) bursts.push_back(pos);
+            delete f;
+        }
+    }
+    assert(received==std::vector<unsigned>(std::begin(accepted),std::end(accepted)));
+    assert(bursts==std::vector<unsigned>(std::begin(emitted),std::end(emitted)));
+    stream.Close();
+    // The opposite direction skips a complete lost DMR burst, ignores duplicates,
+    // and preserves D-Star packet position across both sequence wraps.
+    TestClient dm(CODEC_AMBE2PLUS);
+    assert(stream.Open(header,&dm));
+    auto dmInput=source(CODEC_AMBE2PLUS,0);
+    for(unsigned n=0;n<24;n++) {
+        if(n>=3 && n<6) continue;
+        uint8_t sync[7]={};
+        auto feed=[&](){stream.Push(new CDvFramePacket(dmInput[n].data(),sync,777,(n/3)%6,n%3+1));};
+        feed();
+        assert(stream.size()==1);
+        auto* f=stream.front(); stream.pop();
+        assert(f->GetDstarPacketId()==n%21);
+        auto* frame=static_cast<CDvFramePacket*>(f);
+        const uint8_t syncBytes[]={0x55,0x2d,0x16};
+        const uint8_t fillBytes[]={0x70,0x4f,0x93};
+        assert(std::memcmp(frame->GetDvData(),n%21==0?syncBytes:fillBytes,3)==0);
+        delete f;
+        feed(); assert(stream.empty());
+    }
+    stream.Close();
+    // Cache must not combine frames across headers, stream IDs or end markers.
+    uint8_t voice[9]={}, sync[7]={};
+    CDvFramePacket a(voice,sync,777,0,1), b(voice,sync,777,0,2), c(voice,sync,777,0,3);
+    CDvFramePacket wrong(voice,sync,778,0,2);
+    dstar_dvframe dv{}; CDvLastFramePacket end(&dv,777,0);
+    cache.Begin(header);
+    assert(!cache.Accept(a)); assert(!cache.Accept(wrong));
+    assert(!cache.Accept(c)); // missing second frame
+    assert(!cache.Accept(a)); assert(!cache.Accept(b));
+    cache.Begin(header); assert(!cache.Accept(c));
+    assert(!cache.Accept(a)); assert(!cache.Accept(b)); assert(cache.Accept(c));
+    assert(!cache.Accept(c)); assert(cache.End(end)); assert(!cache.End(end));
+    assert(!cache.Accept(a)); assert(!cache.Accept(b)); assert(!cache.Accept(c));
+    std::cout<<"Loss tests passed: D-Star gaps/duplicates/late frames, DMR burst loss/duplicates, wrap, incomplete burst and stream boundaries"<<std::endl;
+}
 int main() {
+    loss_test();
     // 72 one-hot frames exercise the bijective packed DMR bit map.
     for(int b=0;b<72;++b) { Bytes x{},y{}; char plane[4][24]={};
         x[b/8]=1u<<(7-b%8); CSoftwareAmbe::UnpackDmr(x.data(),plane);

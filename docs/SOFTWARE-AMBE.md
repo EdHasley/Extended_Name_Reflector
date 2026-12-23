@@ -83,3 +83,37 @@ installer, production configuration, or radio access is needed for these tests.
 
 This is an experimental development milestone, NOT a release. Do not install
 or promote to production until the remaining gates are verified.
+
+## Development checkpoint 2 — loss-aware cross-mode routing
+
+The experimental packet stream now tracks the native incoming D-STAR frame
+sequence (21 positions) or DMR burst/subframe sequence (18 positions). A
+forward gap advances the outgoing timeline, rather than renumbering surviving
+frames as contiguous. Late or duplicate packets within the unambiguous
+window are discarded before codec conversion. Gaps of half a cycle or longer
+are ambiguous without a larger sequence counter; this implementation does not
+promise recovery after such a gap. No jitter buffer or packet-loss concealment
+was added; missing audio stays missing.
+
+The DMR MMDVM egress cache now requires an active matching stream, and a
+complete ordered subframe 1/2/3 triplet with a common burst ID. A new header or
+terminator invalidates partial voice data. Incomplete bursts are discarded
+rather than reusing stale voice from the previous burst. This safety guard
+also applies to the ordinary hardware-mode MMDVM output path; native sequence
+tracking is software-mode only.
+
+Regression coverage: the existing 1,248-frame all-module codec/packet tests,
+loss/duplicate/late/wrap cases in actual CPacketStream and MMDVM cache objects,
+and isolated real UDP traffic between local DExtra and MMDVM client fixtures.
+The UDP test checks both directions, header/voice/end ordering, incomplete
+DMR output burst rejection, preserved D-STAR positions when a DMR burst is
+missing, and isolation from other connected modules. Its synthetic payloads
+test protocol routing, not speech fidelity or RF interoperability. Ordinary
+hardware-mode listener builds remain independently tested.
+
+Further work: larger sequence gaps and timeout recovery, malformed and
+out-of-order inputs across other protocols, independent hotspot/radio
+interoperability, realistic real-time timing, ARM64, security review
+(including MMDVM authentication and stream ownership), codec licensing,
+terminal-mode and installer/dashboard changes. No production deployments,
+service restarts, or changes to main are part of this checkpoint.

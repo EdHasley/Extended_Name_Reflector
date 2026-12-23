@@ -61,6 +61,43 @@ public:
     
     uint8  m_embeddedLC[16];
     uint8  m_uiSeqId;
+    bool m_Active = false;
+    uint8 m_NextSubid = 1;
+    uint8 m_BurstId = 0;
+
+    void Begin(const CDvHeaderPacket &header) {
+        m_dvHeader = header;
+        m_Active = true;
+        m_NextSubid = 1;
+        m_uiSeqId = 0;
+    }
+    bool Matches(const CPacket &packet) const {
+        return m_Active && packet.GetStreamId() == m_dvHeader.GetStreamId();
+    }
+    bool End(const CPacket &packet) {
+        if (!Matches(packet)) return false;
+        m_Active = false;
+        m_NextSubid = 1;
+        return true;
+    }
+    // Return true only for a complete, ordered burst from this stream.
+    bool Accept(const CDvFramePacket &frame) {
+        if (!Matches(frame)) return false;
+        const uint8 sub = frame.GetDmrPacketSubid();
+        const uint8 burst = frame.GetDmrPacketId();
+        if (burst >= 6) { m_NextSubid = 1; return false; }
+        if (sub == 1) {
+            m_dvFrame0 = frame;
+            m_BurstId = burst;
+            m_NextSubid = 2;
+        } else if (sub == m_NextSubid && burst == m_BurstId) {
+            if (sub == 2) { m_dvFrame1 = frame; m_NextSubid = 3; }
+            else if (sub == 3) { m_NextSubid = 1; return true; }
+        } else {
+            m_NextSubid = 1;
+        }
+        return false;
+    }
 };
 
 

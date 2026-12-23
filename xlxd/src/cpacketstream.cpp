@@ -55,6 +55,8 @@ bool CPacketStream::Open(const CDvHeaderPacket &DvHeader, CClient *client)
         // peers already carry both frame formats and use CODEC_NONE.
         const int codec = client->GetCodec();
         m_SoftwareFailed = false;
+        m_HaveInputSequence = false;
+        m_NextInputSequence = 0;
         if(codec == CODEC_AMBEPLUS || codec == CODEC_AMBE2PLUS) {
             m_SoftwareAmbe.reset(new CSoftwareAmbe(static_cast<CSoftwareAmbe::Codec>(codec)));
             if(!m_SoftwareAmbe->Ready()) { m_SoftwareAmbe.reset(); return false; }
@@ -97,6 +99,40 @@ void CPacketStream::Close(void)
 
 void CPacketStream::Push(CPacket *Packet)
 {
+#ifdef XLXD_SOFTWARE_AMBE
+    // Preserve missing frame positions instead of compressing the timeline.
+    // D-Star has a 21-frame cycle; DMR has six bursts of three frames.
+    // A forward gap of at most half the cycle is distinguishable from a
+    // late/duplicate packet. Larger gaps are ambiguous, so discard them.
+    if (m_SoftwareAmbe && Packet->HaveTranscodableAmbe()) {
+        unsigned position = 0, cycle = 0;
+        if (m_SoftwareAmbe->Output() == CSoftwareAmbe::DMR &&
+            Packet->GetDmrPacketId() == 0xFF) {
+            cycle = 21;
+            position = Packet->GetDstarPacketId();
+        } else if (m_SoftwareAmbe->Output() == CSoftwareAmbe::DStar &&
+                   Packet->GetDstarPacketId() == 0xFF) {
+            cycle = 18;
+            const unsigned burst = Packet->GetDmrPacketId();
+            const unsigned sub = Packet->GetDmrPacketSubid();
+            position = (burst < 6 && sub >= 1 && sub <= 3)
+                ? burst * 3 + sub - 1 : cycle;
+        }
+        if (cycle) {
+            if (position >= cycle) { delete Packet; return; }
+            const unsigned gap = m_HaveInputSequence
+                ? (position + cycle - m_NextInputSequence) % cycle
+                : position;
+            if (m_HaveInputSequence && gap > (cycle - 1) / 2) {
+                delete Packet;
+                return;
+            }
+            m_uiPacketCntr += gap;
+            m_NextInputSequence = (position + 1) % cycle;
+            m_HaveInputSequence = true;
+        }
+    }
+#endif
     // update stream dependent packet data
     m_LastPacketTime.Now();
     Packet->UpdatePids(m_uiPacketCntr);

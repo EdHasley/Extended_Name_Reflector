@@ -390,56 +390,32 @@ void CDmrmmdvmProtocol::HandleQueue(void)
         // get our sender's id
         int iModId = g_Reflector.GetModuleIndex(packet->GetModuleId());
         
-        // encode
+        // Reject invalid module indices before accessing the cache.
+        if (iModId < 0 || iModId >= NB_OF_MODULES) {
+            delete packet;
+            continue;
+        }
+        auto &cache = m_StreamsCache[iModId];
         CBuffer buffer;
-        
-        // check if it's header
-        if ( packet->IsDvHeader() )
-        {
-            // update local stream cache
-            // this relies on queue feeder setting valid module id
-            m_StreamsCache[iModId].m_dvHeader = CDvHeaderPacket((const CDvHeaderPacket &)*packet);
-            m_StreamsCache[iModId].m_uiSeqId = 0;
-            EncodeEmbeddedLC(m_StreamsCache[iModId].m_embeddedLC, m_StreamsCache[iModId].m_dvHeader.GetMyCallsign().GetDmrid());
-            
-            // encode it
-            EncodeDvHeaderPacket((const CDvHeaderPacket &)*packet, m_StreamsCache[iModId].m_uiSeqId, &buffer);
-            m_StreamsCache[iModId].m_uiSeqId = 1;
-        }
-        // check if it's a last frame
-        else if ( packet->IsLastPacket() )
-        {
-            // encode it
-            EncodeDvLastPacket(m_StreamsCache[iModId].m_dvHeader, m_StreamsCache[iModId].m_uiSeqId, &buffer);
-            m_StreamsCache[iModId].m_uiSeqId = (m_StreamsCache[iModId].m_uiSeqId + 1) & 0xFF;
-        }
-        // otherwise, just a regular DV frame
-        else
-        {
-            // update local stream cache or send triplet when needed
-            switch ( packet->GetDmrPacketSubid() )
-            {
-                case 1:
-                    m_StreamsCache[iModId].m_dvFrame0 = CDvFramePacket((const CDvFramePacket &)*packet);
-                    break;
-                case 2:
-                    m_StreamsCache[iModId].m_dvFrame1 = CDvFramePacket((const CDvFramePacket &)*packet);
-                    break;
-                case 3:
-                    EncodeDvPacket(
-                                   m_StreamsCache[iModId].m_dvHeader,
-                                   m_StreamsCache[iModId].m_dvFrame0,
-                                   m_StreamsCache[iModId].m_dvFrame1,
-                                   (const CDvFramePacket &)*packet,
-                                   m_StreamsCache[iModId].m_uiSeqId,
-                                   &buffer);
-                    m_StreamsCache[iModId].m_uiSeqId = (m_StreamsCache[iModId].m_uiSeqId + 1) & 0xFF;
-                    break;
-                default:
-                    break;
+
+        if (packet->IsDvHeader()) {
+            cache.Begin(static_cast<const CDvHeaderPacket &>(*packet));
+            EncodeEmbeddedLC(cache.m_embeddedLC, cache.m_dvHeader.GetMyCallsign().GetDmrid());
+            EncodeDvHeaderPacket(cache.m_dvHeader, cache.m_uiSeqId, &buffer);
+            cache.m_uiSeqId = 1;
+        } else if (packet->IsLastPacket()) {
+            if (cache.End(*packet)) {
+                EncodeDvLastPacket(cache.m_dvHeader, cache.m_uiSeqId, &buffer);
+                cache.m_uiSeqId = (cache.m_uiSeqId + 1) & 0xFF;
             }
+        } else if (packet->IsDvFrame() &&
+                   cache.Accept(static_cast<const CDvFramePacket &>(*packet))) {
+            EncodeDvPacket(cache.m_dvHeader, cache.m_dvFrame0, cache.m_dvFrame1,
+                           static_cast<const CDvFramePacket &>(*packet),
+                           cache.m_uiSeqId, &buffer);
+            cache.m_uiSeqId = (cache.m_uiSeqId + 1) & 0xFF;
         }
-        
+
         // send it
         if ( buffer.size() > 0 )
         {

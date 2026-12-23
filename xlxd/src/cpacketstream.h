@@ -80,6 +80,8 @@ protected:
 #ifdef XLXD_SOFTWARE_AMBE
     std::unique_ptr<CSoftwareAmbe> m_SoftwareAmbe;
     bool m_SoftwareFailed = false;
+    bool m_HaveInputSequence = false;
+    uint8 m_NextInputSequence = 0;
 #endif
 };
 
