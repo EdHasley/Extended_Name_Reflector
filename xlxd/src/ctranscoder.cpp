@@ -88,6 +88,11 @@ CTranscoder::~CTranscoder()
 
 bool CTranscoder::Init(void)
 {
+#ifdef XLXD_SOFTWARE_AMBE
+    // Software conversion is local. Do not open an AMBED controller socket.
+    std::cout << "Experimental local software AMBE backend enabled" << std::endl;
+    return true;
+#endif
     bool ok;
     
     // reset stop flag

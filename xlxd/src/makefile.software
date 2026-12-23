@@ -1,0 +1,30 @@
+# Experimental build only. No installation target; existing binary untouched.
+CXX ?= g++
+MBE_INCLUDE ?=
+MBE_LIBRARY ?=
+AMBE_CXXFLAGS ?= -O2
+MODULES ?= 26
+OBJDIR := .software-obj-$(MODULES)
+SOURCES := $(wildcard *.cpp)
+OBJECTS := $(patsubst %.cpp,$(OBJDIR)/%.o,$(SOURCES))
+.PHONY: all clean check FORCE
+FORCE:
+
+.DEFAULT_GOAL := all
+all: check xlxd-software
+check:
+	@test -f "$(MBE_INCLUDE)/mbelib-neo/mbelib.h" || (echo "Set MBE_INCLUDE to pinned codec headers"; exit 1)
+	@test -f "$(MBE_GENERATED_INCLUDE)/mbelib-neo/version.h" || (echo "Set MBE_GENERATED_INCLUDE to codec generated headers"; exit 1)
+	@test -f "$(MBE_LIBRARY)" || (echo "Set MBE_LIBRARY to pinned codec library"; exit 1)
+xlxd-software: $(OBJECTS) $(MBE_LIBRARY) FORCE
+	$(CXX) -pthread $(OBJECTS) "$(MBE_LIBRARY)" -Wl,-rpath,"$(dir $(MBE_LIBRARY))" -o $@
+$(OBJDIR)/%.o: %.cpp $(wildcard *.h) makefile.software | check
+	@mkdir -p $(OBJDIR)
+	$(CXX) $(AMBE_CXXFLAGS) -std=c++11 -pthread -DXLXD_SOFTWARE_AMBE -DNB_OF_MODULES=$(MODULES) -I"$(MBE_INCLUDE)" -I"$(MBE_GENERATED_INCLUDE)" -c $< -o $@
+clean:
+	rm -rf $(OBJDIR) xlxd-software
+
+.PHONY: test-streams
+test-streams: xlxd-software
+	$(CXX) $(AMBE_CXXFLAGS) -std=c++11 -pthread -DXLXD_SOFTWARE_AMBE -DNB_OF_MODULES=$(MODULES) -I. -I"$(MBE_INCLUDE)" -I"$(MBE_GENERATED_INCLUDE)" ../../tests/software-ambe-streams.cpp $(filter-out $(OBJDIR)/main.o,$(OBJECTS)) "$(MBE_LIBRARY)" -Wl,-rpath,"$(dir $(MBE_LIBRARY))" -o $(OBJDIR)/test-streams
+	$(OBJDIR)/test-streams

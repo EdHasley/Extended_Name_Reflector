@@ -24,6 +24,9 @@
 
 #include "main.h"
 #include "cpacketstream.h"
+#ifdef XLXD_SOFTWARE_AMBE
+#include "cdvframepacket.h"
+#endif
 
 ////////////////////////////////////////////////////////////////////////////////////////
 // constructor
@@ -47,6 +50,18 @@ bool CPacketStream::Open(const CDvHeaderPacket &DvHeader, CClient *client)
     // not already open?
     if ( !m_bOpen )
     {
+#ifdef XLXD_SOFTWARE_AMBE
+        // Allocate the codec before publishing an open stream. Rev2 XLX
+        // peers already carry both frame formats and use CODEC_NONE.
+        const int codec = client->GetCodec();
+        m_SoftwareFailed = false;
+        if(codec == CODEC_AMBEPLUS || codec == CODEC_AMBE2PLUS) {
+            m_SoftwareAmbe.reset(new CSoftwareAmbe(static_cast<CSoftwareAmbe::Codec>(codec)));
+            if(!m_SoftwareAmbe->Ready()) { m_SoftwareAmbe.reset(); return false; }
+        } else if(codec != CODEC_NONE) {
+            return false;
+        }
+#endif
         // update status
         m_bOpen = true;
         m_uiStreamId = DvHeader.GetStreamId();
@@ -54,7 +69,9 @@ bool CPacketStream::Open(const CDvHeaderPacket &DvHeader, CClient *client)
         m_DvHeader = DvHeader;
         m_OwnerClient = client;
         m_LastPacketTime.Now();
+#ifndef XLXD_SOFTWARE_AMBE
         m_CodecStream = g_Transcoder.GetStream(this, client->GetCodec());
+#endif
         ok = true;
     }
     return ok;
@@ -66,7 +83,12 @@ void CPacketStream::Close(void)
     m_bOpen = false;
     m_uiStreamId = 0;
     m_OwnerClient = NULL;
+#ifdef XLXD_SOFTWARE_AMBE
+    m_SoftwareAmbe.reset();
+    m_SoftwareFailed = false;
+#else
     g_Transcoder.ReleaseStream(m_CodecStream);
+#endif
     m_CodecStream = NULL;
 }
 
@@ -79,6 +101,29 @@ void CPacketStream::Push(CPacket *Packet)
     m_LastPacketTime.Now();
     Packet->UpdatePids(m_uiPacketCntr);
     if (Packet->IsDvFrame()) { m_uiPacketCntr++; }
+#ifdef XLXD_SOFTWARE_AMBE
+    // Called with the packet-stream mutex held. Synchronous conversion
+    // preserves frame/header/end order without a second queue or socket.
+    if(m_SoftwareAmbe && Packet->HaveTranscodableAmbe()) {
+        auto* frame = static_cast<CDvFramePacket*>(Packet);
+        const auto input = m_SoftwareAmbe->Output() == CSoftwareAmbe::DMR ? CODEC_AMBEPLUS : CODEC_AMBE2PLUS;
+        uint8 bytes[9];
+        if(m_SoftwareFailed || !m_SoftwareAmbe->Convert(frame->GetAmbe(input),9,bytes,9)) {
+            if(!m_SoftwareFailed) std::cerr << "Software AMBE stream aborted: " << m_uiStreamId << std::endl;
+            m_SoftwareFailed = true;
+            delete Packet;
+            return;
+        }
+        frame->SetAmbe(static_cast<uint8>(m_SoftwareAmbe->Output()),bytes);
+        if(m_SoftwareAmbe->Output()==CSoftwareAmbe::DStar) {
+            uint8 sync[] = {0x55,0x2d,0x16};
+            uint8 filler[] = {0x70,0x4f,0x93};
+            frame->SetDvData(frame->GetPacketId()%21 == 0 ? sync : filler);
+        }
+    }
+    push(Packet);
+    return;
+#endif
     // transcoder avaliable ?
     if ( m_CodecStream != NULL )
     {

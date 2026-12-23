@@ -65,7 +65,9 @@
 
 // reflector ---------------------------------------------------
 
+#ifndef NB_OF_MODULES
 #define NB_OF_MODULES                   10
+#endif
 //#define NB_OF_MODULES                   NB_MODULES_MAX
 
 // protocols ---------------------------------------------------

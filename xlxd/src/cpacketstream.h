@@ -29,6 +29,10 @@
 #include "ctimepoint.h"
 #include "cdvheaderpacket.h"
 #include "ctranscoder.h"
+#ifdef XLXD_SOFTWARE_AMBE
+#include <memory>
+#include "csoftwareambe.h"
+#endif
 
 ////////////////////////////////////////////////////////////////////////////////////////
 
@@ -73,6 +77,10 @@ protected:
     CTimePoint          m_LastPacketTime;
     CDvHeaderPacket     m_DvHeader;
     CCodecStream        *m_CodecStream;
+#ifdef XLXD_SOFTWARE_AMBE
+    std::unique_ptr<CSoftwareAmbe> m_SoftwareAmbe;
+    bool m_SoftwareFailed = false;
+#endif
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////
