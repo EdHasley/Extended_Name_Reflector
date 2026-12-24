@@ -32,6 +32,7 @@
 #ifdef XLXD_SOFTWARE_AMBE
 #include <memory>
 #include "csoftwareambe.h"
+#include "csoftwareambepolicy.h"
 #endif
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -66,6 +67,13 @@ public:
     bool            IsExpired(void) const           { return (m_LastPacketTime.DurationSinceNow() > STREAM_TIMEOUT); }
     bool            IsOpen(void) const              { return m_bOpen; }
     uint16          GetStreamId(void) const         { return m_uiStreamId; }
+#ifdef XLXD_SOFTWARE_AMBE
+    bool CanRouteTo(int protocol) const {
+        CPacket packet;
+        packet.SetNativeCodec(m_NativeCodec);
+        return packet.CanRouteTo(protocol);
+    }
+#endif
     const CCallsign &GetUserCallsign(void) const    { return m_DvHeader.GetMyCallsign(); }
 
 protected:
@@ -78,7 +86,10 @@ protected:
     CDvHeaderPacket     m_DvHeader;
     CCodecStream        *m_CodecStream;
 #ifdef XLXD_SOFTWARE_AMBE
+    CSoftwareAmbeLease m_SoftwareLease;
     std::unique_ptr<CSoftwareAmbe> m_SoftwareAmbe;
+    uint8 m_SoftwareInputCodec=CODEC_NONE;
+    uint8 m_NativeCodec=CODEC_NONE;
     bool m_SoftwareFailed = false;
     bool m_HaveInputSequence = false;
     uint8 m_NextInputSequence = 0;

@@ -167,3 +167,76 @@ D-STAR header CRC policy (some existing paths emit zero CRC), full-width
 DMR stream identity, independent hardware interoperability, ARM64,
 terminal mode and distribution/installation gates remain open. The code
 continues to use the pinned codec; no production configuration was accessed.
+
+## Development checkpoint 4 — module selection and admission control
+
+The experimental executable supports **startup settings without recompiling**:
+
+| Environment variable | Default | Accepted values |
+|---|---|---|
+| `XLXD_SOFTWARE_AMBE_MODULES` | `ALL` | `ALL`, `NONE`, or unique uppercase module letters such as `ABE` |
+| `XLXD_SOFTWARE_AMBE_MAX_STREAMS` | compiled module count (26 by default) | decimal integer from 0 through compiled module count |
+
+For example, a small reflector can enable A, B and E with at most two active
+software conversions. Configure these environment variables in its service
+environment, then restart **only the experimental service** during a maintenance
+window. Invalid settings prevent startup rather than silently enabling conversion.
+No existing service files are changed by this checkpoint.
+
+```sh
+XLXD_SOFTWARE_AMBE_MODULES=ABE XLXD_SOFTWARE_AMBE_MAX_STREAMS=2 \
+  ./xlxd-software XLX999 127.0.0.1 127.0.0.1
+```
+
+The admission decision applies for the entire stream, including its header,
+voice and terminator. Disabled or capacity-limited local transmissions still
+route to their native codec family. They never send an unconverted alternate
+codec payload, and a stream that started native-only is not promoted midway
+through the call. A fresh stream can acquire a freed slot. The lease is
+released on stream close (including timeout), allocation failure or destruction.
+A native-only stream is withheld conservatively from XLX interlink, because
+revision-2 peers expect both formats; a peer stream already carrying both formats
+does not consume a local conversion slot. Other same-codec protocols are mapped
+by codec family; only DExtra and MMDVM have live regression coverage.
+
+The XML report has a SoftwareAmbe element with enabled/active bitmasks
+(bit 0=A), limit, active count, high-water mark and counts of disabled and
+capacity-denied admissions. These are backend telemetry, not a dashboard
+control or CPU-adaptive overload mechanism. The cap is the operator's
+resource ceiling; selecting a suitable cap still requires benchmarking.
+Allocation failure falls back to native-only before forwarding a header.
+
+The test target `test-load` runs the existing correctness regression and then
+a paced 20 ms per-frame load test on actual stream objects at 1, 5, 10, 15,
+20 and 26 simultaneous modules (mixed direction, 5 seconds per level, 30
+seconds at 26). It reports completion count, deadline misses, maximum
+scheduled-to-completion latency, mean process CPU core equivalents and
+peak process RSS. This is not a full network benchmark or a guarantee of
+real-time performance on any specific machine. Do not read processed frame
+count as proof that every frame met its deadline.
+
+Runtime dashboard editing, persistent configuration UI, CPU/RAM dashboard
+telemetry, automatic adaptive overload control, longer network soak testing,
+ARM64 performance and physical radio interoperability remain future work.
+Main and deployed reflectors are not changed.
+
+### Observed checkpoint 4 results (2026-12-24)
+
+The x86-64 correctness tests, all 26 module UDP routing regressions, the
+ordinary hardware listener builds, and a separate UDP run with modules AB
+enabled and limit 1 passed. A converted; B stayed native DMR while A held the
+slot; C stayed native D-STAR with no cross-mode header or voice; B converted
+on the next call after A released the slot. Invalid settings and all-off
+were exercised in the policy unit test.
+
+Two paced runs processed 51,750 frames each, including 39,000 frames at 26
+modules for 30 seconds each, without a crash or missing in-process output.
+The first 26-module run had 38 completion deadline misses (max 70.5 ms);
+the repeated run had 181 (max 86.5 ms). The latter averaged approximately
+0.55 CPU-core equivalents with process peak RSS 6,872 KiB. It was run without
+the local builds and UDP tests concurrently, but the host remains shared.
+These observations establish concurrency and successful processing, **not**
+guaranteed 20 ms real-time deadlines, full-reflector resource usage, or
+26 simultaneous over-the-air conversations. An operator should set a cap
+appropriate to their hardware until longer network and target-device tests
+establish headroom. No deadline-aware adaptive scheduling is claimed.

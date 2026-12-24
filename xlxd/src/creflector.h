@@ -78,6 +78,9 @@ public:
     // stream opening & closing
     CPacketStream *OpenStream(CDvHeaderPacket *, CClient *);
     bool IsStreaming(char);
+#ifdef XLXD_SOFTWARE_AMBE
+    bool CanRouteCachedHeader(char module,uint16 sid,int protocol);
+#endif
     void CloseStream(CPacketStream *);
     
     // users

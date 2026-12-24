@@ -127,7 +127,13 @@ void CDextraProtocol::Task(void)
                         {
                             // found a client streaming on the module, encode a copy of the cached header packet
                             CBuffer buffer2;
-                            if ( EncodeDvPacket(m_StreamsCache[g_Reflector.GetModuleIndex(ToLinkModule)].m_dvHeader, &buffer2) )
+                            const auto &cached=m_StreamsCache[g_Reflector.GetModuleIndex(ToLinkModule)].m_dvHeader;
+#ifdef XLXD_SOFTWARE_AMBE
+                            if (g_Reflector.CanRouteCachedHeader(ToLinkModule,cached.GetStreamId(),PROTOCOL_DEXTRA) &&
+                                EncodeDvPacket(cached,&buffer2))
+#else
+                            if (EncodeDvPacket(cached,&buffer2))
+#endif
                             {
                                 // and send it to the connecting client, so it can listen the already streaming client
                                 for ( int j = 0; j < 5; j++ )

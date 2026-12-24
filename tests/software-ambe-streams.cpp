@@ -16,6 +16,9 @@
 #include <set>
 #include <vector>
 #include <chrono>
+#include <thread>
+#include <ctime>
+#include <sys/resource.h>
 
 CReflector g_Reflector;
 class TestReflector : public CReflector { public: using CReflector::GetStream; };
@@ -279,7 +282,120 @@ static void parser_matrix() {
     assert(acceptedVoice==21 && acceptedEnd==21 && acceptedDmr==12);
     std::cout<<"Parser matrix: all 256 control bytes per parser, lengths 0-64, zero SID, valid terminator PID normalization passed"<<std::endl;
 }
-int main() {
+static void policy_test() {
+    auto &policy=CSoftwareAmbePolicy::Instance();
+    assert(policy.Configure("AB","1"));
+    assert(!policy.Configure("AAB","1"));
+    assert(!policy.Configure("A","27"));
+    assert(!policy.Configure("A","-1"));
+    assert(!policy.Configure("a","1"));
+    assert(policy.Status().enabled==3 && policy.Status().limit==1);
+    TestClient dstar(CODEC_AMBEPLUS), dmr(CODEC_AMBE2PLUS);
+    CCallsign call("AF0WX"), rpt("XLX999");
+    rpt.SetModule('A'); CDvHeaderPacket ha(call,call,rpt,rpt,901,0);
+    rpt.SetModule('B'); CDvHeaderPacket hb(call,call,rpt,rpt,902,0);
+    rpt.SetModule('C'); CDvHeaderPacket hc(call,call,rpt,rpt,903,0);
+    CPacketStream a,b,c;
+    assert(a.Open(ha,&dstar) && b.Open(hb,&dmr) && c.Open(hc,&dstar));
+    auto status=policy.Status();
+    assert(status.count==1 && status.peak==1 && status.active==1 && status.capped==1 && status.disabled==1);
+    assert(!policy.Configure("ALL","26"));
+    auto verify=[](CPacketStream& stream, const CDvHeaderPacket& h,int native) {
+        stream.Push(new CDvHeaderPacket(h));
+        dstar_dvframe dv{}; uint8_t voice[9]={}, sync[7]={};
+        CDvFramePacket* f=native==CODEC_AMBE2PLUS ?
+            new CDvFramePacket(voice,sync,h.GetStreamId(),0,1) :
+            new CDvFramePacket(&dv,h.GetStreamId(),0);
+        stream.Push(f);
+        stream.Push(new CDvLastFramePacket(&dv,h.GetStreamId(),1));
+        assert(stream.size()==3);
+        while(!stream.empty()) {
+            auto *p=stream.front(); stream.pop();
+            assert(p->GetNativeCodec()==native);
+            auto *copy=p->Duplicate(); assert(copy->GetNativeCodec()==native);
+            assert(copy->CanRouteTo(PROTOCOL_DEXTRA)==(native!=CODEC_AMBE2PLUS));
+            assert(copy->CanRouteTo(PROTOCOL_DMRMMDVM)==(native!=CODEC_AMBEPLUS));
+            assert(copy->CanRouteTo(PROTOCOL_XLX)==(native==CODEC_NONE));
+            delete copy; delete p;
+        }
+    };
+    verify(a,ha,CODEC_NONE); verify(b,hb,CODEC_AMBE2PLUS); verify(c,hc,CODEC_AMBEPLUS);
+    a.Close(); assert(policy.Status().count==0);
+    // No mid-call promotion: native-only stays native until fresh header.
+    assert(b.CanRouteTo(PROTOCOL_DMRMMDVM) && !b.CanRouteTo(PROTOCOL_DEXTRA));
+    b.Close(); c.Close();
+    assert(b.Open(hb,&dmr)); assert(policy.Status().active==2);
+    b.Close(); assert(policy.Status().count==0);
+    assert(policy.Configure("NONE","0"));
+    assert(a.Open(ha,&dstar)); assert(!a.CanRouteTo(PROTOCOL_DMRMMDVM)); a.Close();
+    assert(policy.Configure(nullptr,nullptr));
+    std::cout<<"Policy: selected modules, cap, native-only copies, lease release/reuse, invalid configuration, all-off passed"<<std::endl;
+}
+
+// Paced CPU-only test on actual packet-stream objects, alternating codecs.
+// Each frame is due every 20 ms. Count missed 20-ms completion deadlines.
+static void load_test() {
+    using Clock=std::chrono::steady_clock;
+    auto &policy=CSoftwareAmbePolicy::Instance();
+    assert(policy.Configure(nullptr,nullptr));
+    for(unsigned n:{1,5,10,15,20,26}) {
+        const unsigned seconds=n==26?30:5;
+        const unsigned count=seconds*50;
+        std::vector<std::vector<Bytes>> sources;
+        for(unsigned i=0;i<n;i++) sources.push_back(source(i%2?CODEC_AMBE2PLUS:CODEC_AMBEPLUS,i));
+        std::atomic<unsigned> ready{0}, late{0}, completed{0}, failures{0};
+        std::atomic<bool> go{false};
+        Clock::time_point start;
+        std::vector<std::future<double>> jobs;
+        for(unsigned i=0;i<n;i++) jobs.push_back(std::async(std::launch::async,[&,i]{
+            const int codec=i%2?CODEC_AMBE2PLUS:CODEC_AMBEPLUS;
+            TestClient client(codec); CPacketStream stream;
+            CCallsign call("AF0WX"),rpt("XLX999"); rpt.SetModule('A'+i);
+            CDvHeaderPacket header(call,call,rpt,rpt,2000+i,0);
+            assert(stream.Open(header,&client));
+            ++ready; while(!go.load()) std::this_thread::yield();
+            double worst=0;
+            for(unsigned k=0;k<count;k++) {
+                const auto due=start+std::chrono::milliseconds(20*k);
+                std::this_thread::sleep_until(due);
+                const auto &bytes=sources[i][k%frames];
+                if(codec==CODEC_AMBEPLUS) {
+                    dstar_dvframe dv{}; std::memcpy(dv.AMBE,bytes.data(),9);
+                    stream.Push(new CDvFramePacket(&dv,2000+i,k%21));
+                } else {
+                    uint8_t sync[7]={};
+                    stream.Push(new CDvFramePacket(bytes.data(),sync,2000+i,(k/3)%6,k%3+1));
+                }
+                const auto end=Clock::now();
+                const double ms=std::chrono::duration<double,std::milli>(end-due).count();
+                worst=std::max(worst,ms);
+                if(ms>20) ++late;
+                if(stream.empty()) { ++failures; continue; }
+                auto *packet=stream.front(); stream.pop();
+                if(packet->GetNativeCodec()!=CODEC_NONE) ++failures;
+                delete packet; ++completed;
+            }
+            stream.Close(); return worst;
+        }));
+        while(ready.load()!=n) std::this_thread::yield();
+        assert(policy.Status().count==n);
+        const auto cpu=std::clock();
+        start=Clock::now()+std::chrono::milliseconds(100); go.store(true);
+        double maxMs=0;
+        for(auto &job:jobs) maxMs=std::max(maxMs,job.get());
+        const double elapsed=std::chrono::duration<double>(Clock::now()-start).count();
+        const double cpuSec=double(std::clock()-cpu)/CLOCKS_PER_SEC;
+        rusage usage{}; getrusage(RUSAGE_SELF,&usage);
+        assert(policy.Status().count==0 && completed==n*count && failures==0);
+        std::cout<<"Load "<<n<<" modules, "<<seconds<<" s, "<<completed
+                 <<" frames, "<<late<<" missed 20ms deadlines, max completion "<<maxMs
+                 <<" ms, CPU core equivalents "<<cpuSec/elapsed
+                 <<", process peak RSS "<<usage.ru_maxrss<<" KiB"<<std::endl;
+    }
+}
+int main(int argc,char **argv) {
+    if(argc==2 && std::string(argv[1])=="--load") { load_test(); return 0; }
+    policy_test();
     parser_matrix();
     loss_test();
     // 72 one-hot frames exercise the bijective packed DMR bit map.

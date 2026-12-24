@@ -26,6 +26,7 @@
 #include "cpacketstream.h"
 #ifdef XLXD_SOFTWARE_AMBE
 #include "cdvframepacket.h"
+#include <new>
 #endif
 
 ////////////////////////////////////////////////////////////////////////////////////////
@@ -57,9 +58,18 @@ bool CPacketStream::Open(const CDvHeaderPacket &DvHeader, CClient *client)
         m_SoftwareFailed = false;
         m_HaveInputSequence = false;
         m_NextInputSequence = 0;
+        m_SoftwareInputCodec=codec;
+        m_NativeCodec=CODEC_NONE;
         if(codec == CODEC_AMBEPLUS || codec == CODEC_AMBE2PLUS) {
-            m_SoftwareAmbe.reset(new CSoftwareAmbe(static_cast<CSoftwareAmbe::Codec>(codec)));
-            if(!m_SoftwareAmbe->Ready()) { m_SoftwareAmbe.reset(); return false; }
+            if(m_SoftwareLease.Acquire(DvHeader.GetRpt2Module())) {
+                m_SoftwareAmbe.reset(new(std::nothrow) CSoftwareAmbe(static_cast<CSoftwareAmbe::Codec>(codec)));
+                if(!m_SoftwareAmbe || !m_SoftwareAmbe->Ready()) {
+                    m_SoftwareAmbe.reset();
+                    m_SoftwareLease.Reset();
+                }
+            }
+            // Disabled/capped/allocation failure: preserve native voice.
+            if(!m_SoftwareAmbe) m_NativeCodec=codec;
         } else if(codec != CODEC_NONE) {
             return false;
         }
@@ -87,6 +97,9 @@ void CPacketStream::Close(void)
     m_OwnerClient = NULL;
 #ifdef XLXD_SOFTWARE_AMBE
     m_SoftwareAmbe.reset();
+    m_SoftwareLease.Reset();
+    m_SoftwareInputCodec=CODEC_NONE;
+    m_NativeCodec=CODEC_NONE;
     m_SoftwareFailed = false;
 #else
     g_Transcoder.ReleaseStream(m_CodecStream);
@@ -104,13 +117,13 @@ void CPacketStream::Push(CPacket *Packet)
     // D-Star has a 21-frame cycle; DMR has six bursts of three frames.
     // A forward gap of at most half the cycle is distinguishable from a
     // late/duplicate packet. Larger gaps are ambiguous, so discard them.
-    if (m_SoftwareAmbe && Packet->HaveTranscodableAmbe()) {
+    if (m_SoftwareInputCodec!=CODEC_NONE && Packet->HaveTranscodableAmbe()) {
         unsigned position = 0, cycle = 0;
-        if (m_SoftwareAmbe->Output() == CSoftwareAmbe::DMR &&
+        if (m_SoftwareInputCodec == CODEC_AMBEPLUS &&
             Packet->GetDmrPacketId() == 0xFF) {
             cycle = 21;
             position = Packet->GetDstarPacketId();
-        } else if (m_SoftwareAmbe->Output() == CSoftwareAmbe::DStar &&
+        } else if (m_SoftwareInputCodec == CODEC_AMBE2PLUS &&
                    Packet->GetDstarPacketId() == 0xFF) {
             cycle = 18;
             const unsigned burst = Packet->GetDmrPacketId();
@@ -138,6 +151,7 @@ void CPacketStream::Push(CPacket *Packet)
     Packet->UpdatePids(m_uiPacketCntr);
     if (Packet->IsDvFrame()) { m_uiPacketCntr++; }
 #ifdef XLXD_SOFTWARE_AMBE
+    Packet->SetNativeCodec(m_NativeCodec);
     // Called with the packet-stream mutex held. Synchronous conversion
     // preserves frame/header/end order without a second queue or socket.
     if(m_SoftwareAmbe && Packet->HaveTranscodableAmbe()) {

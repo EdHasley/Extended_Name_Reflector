@@ -99,6 +99,17 @@ CReflector::~CReflector()
 bool CReflector::Start(void)
 {
     bool ok = true;
+#ifdef XLXD_SOFTWARE_AMBE
+    auto &policy=CSoftwareAmbePolicy::Instance();
+    if(!policy.Configure(std::getenv("XLXD_SOFTWARE_AMBE_MODULES"),
+                         std::getenv("XLXD_SOFTWARE_AMBE_MAX_STREAMS"))) {
+        std::cerr<<"Invalid software AMBE module selection or stream limit"<<std::endl;
+        return false;
+    }
+    auto settings=policy.Status();
+    std::cout<<"Software AMBE enabled-module mask "<<settings.enabled
+             <<", maximum concurrent conversions "<<settings.limit<<std::endl;
+#endif
 
     // reset stop flag
     m_bStopThreads = false;
@@ -355,6 +366,14 @@ void CReflector::RouterThread(CReflector *This, CPacketStream *streamIn)
             // iterate on all protocols
             for ( int i = 0; i < This->m_Protocols.Size(); i++ )
             {
+#ifdef XLXD_SOFTWARE_AMBE
+                static const int protocolIds[]={PROTOCOL_DEXTRA,PROTOCOL_DPLUS,PROTOCOL_DCS,
+                    PROTOCOL_XLX,PROTOCOL_DMRPLUS,PROTOCOL_DMRMMDVM,PROTOCOL_YSF,PROTOCOL_G3,PROTOCOL_IMRS};
+                static_assert(sizeof(protocolIds)/sizeof(protocolIds[0])==NB_OF_PROTOCOLS,"Protocol slot mapping");
+                // Header, voice and terminator carry the same stream admission.
+                // Never send zero/unconverted alternate codec data.
+                if(!packet->CanRouteTo(protocolIds[i])) continue;
+#endif
                 // duplicate packet
                 CPacket *packetClone = packet->Duplicate();
 
@@ -613,6 +632,17 @@ char CReflector::GetStreamModule(CPacketStream *stream)
 ////////////////////////////////////////////////////////////////////////////////////////
 // xml helpers
 
+#ifdef XLXD_SOFTWARE_AMBE
+bool CReflector::CanRouteCachedHeader(char module,uint16 sid,int protocol) {
+    auto *stream=GetStream(module);
+    if(!stream || !sid) return false;
+    stream->Lock();
+    bool allowed=stream->IsOpen() && stream->GetStreamId()==sid && stream->CanRouteTo(protocol);
+    stream->Unlock();
+    return allowed;
+}
+#endif
+
 void CReflector::WriteXmlFile(std::ofstream &xmlFile)
 {
     // write header
@@ -623,6 +653,15 @@ void CReflector::WriteXmlFile(std::ofstream &xmlFile)
     ::sprintf(sz, "%d.%d.%d", VERSION_MAJOR, VERSION_MINOR, VERSION_REVISION);
     xmlFile << "<Version>" << sz << "</Version>" << std::endl;
     
+#ifdef XLXD_SOFTWARE_AMBE
+    auto ambe=CSoftwareAmbePolicy::Instance().Status();
+    xmlFile<<"<SoftwareAmbe enabledMask=\""<<ambe.enabled
+           <<"\" activeMask=\""<<ambe.active
+           <<"\" limit=\""<<ambe.limit<<"\" active=\""<<ambe.count
+           <<"\" peak=\""<<ambe.peak<<"\" disabled=\""<<ambe.disabled
+           <<"\" capped=\""<<ambe.capped<<"\"/>"<<std::endl;
+#endif
+
     // linked peers
     xmlFile << "<" << m_Callsign << "linked peers>" << std::endl;
     // lock

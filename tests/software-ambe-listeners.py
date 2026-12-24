@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Build/start experimental XLXD in a temp dir on loopback only; no installer."""
-import argparse, contextlib, hashlib, pathlib, re, shutil, socket, struct, subprocess, tempfile, time
+import argparse, contextlib, hashlib, os, pathlib, re, shutil, socket, struct, subprocess, tempfile, time
 p=argparse.ArgumentParser()
 p.add_argument("--mbe-include",required=True,type=pathlib.Path)
 p.add_argument("--mbe-generated-include",required=True,type=pathlib.Path)
 p.add_argument("--mbe-library",required=True,type=pathlib.Path)
 args=p.parse_args()
 root=pathlib.Path(__file__).resolve().parents[1]
-def route_test(ports):
+def route_test(ports, admission=False):
     def cs(name): return name.encode().ljust(8,b" ")
     def client(port):
         s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
@@ -83,6 +83,40 @@ def route_test(ports):
             dm_link(dm,ident,module)
             stations.append((module,ds,dm,ident,100+10*i))
         time.sleep(.10)
+        if admission:
+            # A/B enabled, C disabled, capacity 1. Use additional native-mode
+            # observers and verify absence of cross-mode headers as well as voice.
+            _,a,am,aid,_=stations[0]
+            _,b,bm,bid,_=stations[1]
+            _,c,cm,cid,_=stations[2]
+            co=stack.enter_context(client(ports["DEXTRA"]))
+            bo=stack.enter_context(client(ports["DMRMMDVM"]))
+            ds_link(co,"N0OBS","C"); dm_link(bo,bid,"B")
+            a.send(ds_packet("A",901))
+            for n in range(3): a.send(ds_packet("A",901,n)); time.sleep(.02)
+            # A remains open while B and C are admitted.
+            bm.send(dm_packet(bid,9,0xa1,902))
+            bm.send(dm_packet(bid,9,0x90,902,1))
+            c.send(ds_packet("C",903))
+            for n in range(3): c.send(ds_packet("C",903,n)); time.sleep(.02)
+            bm.send(dm_packet(bid,9,0xa2,902))
+            c.send(ds_packet("C",903,3,end=True))
+            a.send(ds_packet("A",901,3,end=True))
+            assert [p[15] for p in collect(am,b"DMRD",901)]==[0xa1,0x90,0xa2], "A conversion"
+            native_b=collect(bo,b"DMRD",902)
+            assert [p[15] for p in native_b]==[0xa1,0x90,0xa2], "B native DMR"
+            native_c=collect(co,b"DSVT",903)
+            assert [p[14] for p in native_c if len(p)==27 and not p[14]&0x40]==[0,1,2], "C native DStar"
+            assert not collect(b,b"DSVT",902), "capped B cross-mode leak"
+            assert not collect(cm,b"DMRD",903), "disabled C cross-mode leak"
+            # Next call on B can acquire the released slot.
+            bm.send(dm_packet(bid,9,0xa1,904))
+            bm.send(dm_packet(bid,9,0x90,904,1))
+            bm.send(dm_packet(bid,9,0xa2,904))
+            p=collect(b,b"DSVT",904)
+            assert [v[14] for v in p if len(v)==27 and not v[14]&0x40]==[0,1,2], "B slot not released"
+            print("Live module policy: A converts, B cap preserves native DMR, C disabled preserves D-Star, no alternate headers/frames, B converts after slot release.")
+            return
         for module,ds,dm,ident,base in stations:
             # Refresh listeners throughout the ~35 s run (DExtra times out at 30 s).
             if (ord(module)-65)%5==0:
@@ -239,8 +273,14 @@ with tempfile.TemporaryDirectory(prefix="xlxd-software-smoke-") as td:
                 if e.errno!=98: raise
                 return False
     assert all(available(port) for port in ports.values()), "test ports already in use"
-    with (work/"run.log").open("w") as log:
-        proc=subprocess.Popen([str(work/"src/xlxd-software"),"XLX999","127.0.0.1","127.0.0.1"],stdout=log,stderr=log)
+    def run(admission=False):
+      env=os.environ.copy()
+      for key in ("XLXD_SOFTWARE_AMBE_MODULES","XLXD_SOFTWARE_AMBE_MAX_STREAMS"):
+          env.pop(key,None)
+      if admission:
+          env.update(XLXD_SOFTWARE_AMBE_MODULES="AB",XLXD_SOFTWARE_AMBE_MAX_STREAMS="1")
+      with (work/"run.log").open("w") as log:
+        proc=subprocess.Popen([str(work/"src/xlxd-software"),"XLX999","127.0.0.1","127.0.0.1"],stdout=log,stderr=log,env=env)
         try:
             expected={ports["DEXTRA"],ports["DMRMMDVM"]}
             for _ in range(100):
@@ -252,10 +292,13 @@ with tempfile.TemporaryDirectory(prefix="xlxd-software-smoke-") as td:
             assert "Experimental local software AMBE backend enabled" in (work/"run.log").read_text()
             print("26-module software build: loopback protocol listeners",sorted(expected),
                   "verified; AMBED controller port",ports["TRANSCODER"],"remained unbound.")
-            route_test(ports)
+            route_test(ports,admission)
         except BaseException:
             print((work/"run.log").read_text())
             raise
         finally:
             proc.terminate()
             proc.wait(timeout=10)
+
+    run()
+    run(admission=True)

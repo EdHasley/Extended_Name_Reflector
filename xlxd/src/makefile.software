@@ -28,3 +28,7 @@ clean:
 test-streams: xlxd-software
 	$(CXX) $(AMBE_CXXFLAGS) -std=c++11 -pthread -DXLXD_SOFTWARE_AMBE -DNB_OF_MODULES=$(MODULES) -I. -I"$(MBE_INCLUDE)" -I"$(MBE_GENERATED_INCLUDE)" ../../tests/software-ambe-streams.cpp $(filter-out $(OBJDIR)/main.o,$(OBJECTS)) "$(MBE_LIBRARY)" -Wl,-rpath,"$(dir $(MBE_LIBRARY))" -o $(OBJDIR)/test-streams
 	$(OBJDIR)/test-streams
+
+.PHONY: test-load
+test-load: test-streams
+	$(OBJDIR)/test-streams --load

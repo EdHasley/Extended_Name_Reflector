@@ -74,6 +74,21 @@ public:
     uint8  GetModuleId(void) const                  { return m_uiModuleId; }
     bool   IsLocalOrigin(void) const                { return (m_uiOriginId == ORIGIN_LOCAL); }
     
+#ifdef XLXD_SOFTWARE_AMBE
+    // 0 means both codec families available; otherwise native-only.
+    void SetNativeCodec(uint8 codec) { m_NativeCodec=codec; }
+    uint8 GetNativeCodec() const { return m_NativeCodec; }
+    bool CanRouteTo(int protocol) const {
+        if (!m_NativeCodec) return true;
+        if (m_NativeCodec==CODEC_AMBEPLUS)
+            return protocol==PROTOCOL_DEXTRA || protocol==PROTOCOL_DPLUS ||
+                   protocol==PROTOCOL_DCS || protocol==PROTOCOL_G3;
+        if (m_NativeCodec==CODEC_AMBE2PLUS)
+            return protocol==PROTOCOL_DMRPLUS || protocol==PROTOCOL_DMRMMDVM ||
+                   protocol==PROTOCOL_YSF || protocol==PROTOCOL_IMRS;
+        return false;
+    }
+#endif
     // set
     void UpdatePids(uint32);
     void SetModuleId(uint8 uiId)                    { m_uiModuleId = uiId; }
@@ -81,6 +96,9 @@ public:
     void SetRemotePeerOrigin(void)                  { m_uiOriginId = ORIGIN_PEER; }
     
 protected:
+#ifdef XLXD_SOFTWARE_AMBE
+    uint8 m_NativeCodec=CODEC_NONE;
+#endif
     // common
     uint16  m_uiStreamId;
     uint8   m_uiModuleId;
