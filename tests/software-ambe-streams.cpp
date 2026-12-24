@@ -35,6 +35,7 @@ class TestDextra: public CDextraProtocol {
 public:
     using CDextraProtocol::EncodeDvFramePacket;
     using CDextraProtocol::IsValidDvFramePacket;
+    using CDextraProtocol::IsValidDvLastFramePacket;
 };
 using Bytes=std::array<uint8_t,9>;
 constexpr int frames=24;
@@ -232,7 +233,54 @@ static void loss_test() {
     assert(!cache.Accept(a)); assert(!cache.Accept(b)); assert(!cache.Accept(c));
     std::cout<<"Loss tests passed: D-Star gaps/duplicates/late frames, DMR burst loss/duplicates, wrap, incomplete burst and stream boundaries"<<std::endl;
 }
+// Exhaustive control-byte sweeps and boundary-length tests for the two
+// live input parsers. These fixtures contain no speech or external traffic.
+static void parser_matrix() {
+    TestDextra ds;
+    TestDmr dm;
+    uint8_t draw[65]={}, mraw[65]={};
+    std::memcpy(draw,"DSVT",4); draw[4]=0x20; draw[8]=0x20;
+    draw[12]=0x34; draw[13]=0x12;
+    std::memcpy(mraw,"DMRD",4); mraw[16]=0x34; mraw[17]=0x12;
+    unsigned acceptedVoice=0, acceptedEnd=0, acceptedDmr=0;
+    for(unsigned flag=0;flag<256;++flag) {
+        draw[14]=flag; mraw[15]=flag;
+        CBuffer d(draw,27), m(mraw,55);
+        auto* voice=ds.IsValidDvFramePacket(d);
+        auto* end=ds.IsValidDvLastFramePacket(d);
+        assert((voice!=nullptr)==(flag<=20));
+        assert((end!=nullptr)==(flag>=0x40&&flag<=0x54));
+        if(voice) { assert(voice->GetStreamId()==0x1234); ++acceptedVoice; delete voice; }
+        if(end) { assert(end->GetPacketId()==(flag&0x1F)); ++acceptedEnd; delete end; }
+        CDvFramePacket* triplet[3]={};
+        bool valid=dm.IsValidDvFramePacket(m,triplet);
+        bool expected=(flag&0xC0)==0x80 && (flag&0x30)<=0x10 && (flag&15)<6;
+        assert(valid==expected);
+        for(auto* f:triplet) {
+            assert((f!=nullptr)==valid);
+            if(f) { assert(f->GetStreamId()==0x1234); delete f; }
+        }
+        acceptedDmr+=valid;
+    }
+    draw[14]=0; mraw[15]=0x90;
+    for(unsigned length=0;length<=64;++length) {
+        CBuffer d(draw,length), m(mraw,length);
+        auto* f=ds.IsValidDvFramePacket(d);
+        assert((f!=nullptr)==(length==27)); delete f;
+        CDvFramePacket* t[3]={};
+        assert(dm.IsValidDvFramePacket(m,t)==(length==55));
+        for(auto* v:t) delete v;
+    }
+    draw[12]=draw[13]=mraw[16]=mraw[17]=0;
+    CBuffer d(draw,27), m(mraw,55);
+    assert(!ds.IsValidDvFramePacket(d));
+    CDvFramePacket* t[3]={};
+    assert(!dm.IsValidDvFramePacket(m,t));
+    assert(acceptedVoice==21 && acceptedEnd==21 && acceptedDmr==12);
+    std::cout<<"Parser matrix: all 256 control bytes per parser, lengths 0-64, zero SID, valid terminator PID normalization passed"<<std::endl;
+}
 int main() {
+    parser_matrix();
     loss_test();
     // 72 one-hot frames exercise the bijective packed DMR bit map.
     for(int b=0;b<72;++b) { Bytes x{},y{}; char plane[4][24]={};

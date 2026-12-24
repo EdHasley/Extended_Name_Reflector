@@ -117,3 +117,53 @@ interoperability, realistic real-time timing, ARM64, security review
 (including MMDVM authentication and stream ownership), codec licensing,
 terminal-mode and installer/dashboard changes. No production deployments,
 service restarts, or changes to main are part of this checkpoint.
+
+## Development checkpoint 3 — stream lifecycle and input validation
+
+Protocol stream caches now require the source IP **and UDP port** for header,
+voice and end lookup; all header call sites pass their actual endpoint.
+Explicit endings remove every local cached reference before the module is
+released, and timeout iteration no longer skips adjacent streams when erasing
+entries. Software-mode stream closure clears codec/owner state under the
+existing client and stream locks. The ordinary hardware-mode codec release
+continues to use its existing thread-join path.
+
+For local DExtra and MMDVM streams in software mode, a missing terminator
+causes the existing 1.6-second inactivity timeout to enqueue an explicit end
+marker (no synthesized voice), release the module, and allow a fresh header
+with the same stream ID. This behavior is deliberately not extended to XLX
+peers or other protocol-specific endings in this checkpoint. Ambiguous long
+gaps are still discarded; recovery is by timeout and a fresh stream rather
+than speculative audio reconstruction.
+
+DExtra input validates the header control byte, voice positions 0–20,
+terminator positions 0–20 with the end flag, and nonzero stream IDs. The
+end flag is stripped from the D-STAR sequence index before routing.
+MMDVM rejects invalid voice burst indices and zero internal stream IDs.
+Both parsers decode the existing little-endian 16-bit internal stream
+identifier without unaligned integer pointer casts. The legacy MMDVM
+32-bit wire identifier is still reduced to the low 16 bits; collision-free
+full-width stream identity is not yet implemented.
+
+Observed results (2026-12-23, x86-64):
+- 256 flag values for each voice parser and the DExtra terminator parser,
+  lengths 0–64, zero IDs and terminator index normalization tested in C++.
+- Existing 1,248-frame bidirectional concurrent stream regression passed.
+- All 26 modules passed live, isolated DExtra/MMDVM UDP routing in both
+  directions with no observed cross-module traffic. Wrong-endpoint headers,
+  frames and terminators, repeated headers, malformed flags and truncated
+  datagrams were exercised. Two adjacent DExtra streams and one MMDVM stream
+  recovered after missing terminators and reopened with the same IDs; an
+  ambiguous long gap was discarded. Reuse of the same UDP endpoint and
+  stream ID across protocols did not permit a stale DExtra terminator to
+  close the active MMDVM stream.
+- Ordinary hardware-mode DMR-only and combined D-STAR/DMR listener
+  regressions passed. Other protocol header changes are compile-tested,
+  not independently network-tested.
+
+These are endpoint/lifecycle checks, not cryptographic authentication.
+The legacy MMDVM password challenge verification, wider security audit,
+D-STAR header CRC policy (some existing paths emit zero CRC), full-width
+DMR stream identity, independent hardware interoperability, ARM64,
+terminal mode and distribution/installation gates remain open. The code
+continues to use the pinned codec; no production configuration was accessed.

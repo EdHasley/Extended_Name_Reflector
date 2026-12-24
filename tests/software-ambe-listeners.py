@@ -113,6 +113,103 @@ def route_test(ports):
             no_leak((d for _,d,_,_,_ in stations if d is not ds),b"DSVT",sid)
             print(f"Module {module}: live UDP both directions, incomplete burst dropped, DMR gap/duplicates preserved, no leakage to other module.")
 
+        # Adversarial cases stay strictly inside this isolated loopback server.
+        _,ds,dm,ident,_=stations[0]
+        _,otherds,otherdm,otherident,_=stations[1]
+        def dsflags(packet,flag): return packet[:14]+bytes([flag])+packet[15:]
+        def voice_ids(packets):
+            return [b[14] for b in packets if len(b)==27 and not b[14]&0x40]
+        def ds_ends(packets):
+            return [b for b in packets if len(b)==27 and b[14]&0x40]
+        def send_ds(s,sid,positions,module="A"):
+            for n in positions:
+                s.send(ds_packet(module,sid,n)); time.sleep(.02)
+        sid=801
+        h=ds_packet("A",sid)
+        ds.send(h[:-1]); ds.send(dsflags(h,0)); ds.send(h); ds.send(h)
+        time.sleep(.08)
+        # The other linked endpoint must not gain control just by matching SID.
+        otherds.send(ds_packet("B",sid)); otherds.send(ds_packet("B",sid,0))
+        otherds.send(ds_packet("B",sid,1,end=True))
+        ds.send(dsflags(ds_packet("A",sid,0),0x15))
+        ds.send(dsflags(ds_packet("A",sid,0),0x55))
+        ds.send(ds_packet("A",sid,0)[:-1])
+        send_ds(ds,sid,range(6))
+        ds.send(ds_packet("A",sid,6,end=True))
+        packets=collect(dm,b"DMRD",sid)
+        assert [b[15] for b in packets]==[0xa1,0x90,0x81,0xa2], ("DExtra validation",[b[15] for b in packets])
+        no_leak((m for _,_,m,_,_ in stations if m is not dm),b"DMRD",sid)
+        sid=802
+        h=dm_packet(ident,9,0xa1,sid)
+        dm.send(h[:-1]); dm.send(h); dm.send(h)
+        time.sleep(.08)
+        otherdm.send(dm_packet(otherident,9,0xa1,sid))
+        otherdm.send(dm_packet(otherident,9,0x90,sid))
+        otherdm.send(dm_packet(otherident,9,0xa2,sid))
+        for flag in (0x86,0x8f,0x10):
+            dm.send(dm_packet(ident,9,flag,sid))
+        dm.send(dm_packet(ident,9,0x90,sid)[:-1])
+        for burst in (0,1):
+            dm.send(dm_packet(ident,9,0x90 if not burst else 0x81,sid,burst+1))
+            time.sleep(.06)
+        dm.send(dm_packet(ident,9,0xa2,sid))
+        packets=collect(ds,b"DSVT",sid)
+        assert len([b for b in packets if len(b)==56])==5 and voice_ids(packets)==list(range(6)) and len(ds_ends(packets))==1, ("MMDVM validation",voice_ids(packets))
+        no_leak((d for _,d,_,_,_ in stations if d is not ds),b"DSVT",sid)
+        print("Malformed headers, short datagrams, invalid frame IDs, repeated headers and wrong-endpoint frames/terminators: passed.")
+
+        # Two adjacent DExtra streams time out with no explicit terminator.
+        # An ambiguous >half-cycle gap is discarded; reopening resets state.
+        for s,m,id_ in ((ds,"A",811),(otherds,"B",812)):
+            s.send(ds_packet(m,id_)); send_ds(s,id_,range(3),m)
+            s.send(ds_packet(m,id_,14))
+        time.sleep(1.85)
+        for s,r,m,id_ in ((ds,dm,"A",811),(otherds,otherdm,"B",812)):
+            packets=collect(r,b"DMRD",id_)
+            assert [b[15] for b in packets]==[0xa1,0x90,0xa2], ("timeout",m,[b[15] for b in packets])
+            s.send(ds_packet(m,id_)); send_ds(s,id_,range(3),m)
+            s.send(ds_packet(m,id_,3,end=True))
+            packets=collect(r,b"DMRD",id_)
+            assert [b[15] for b in packets]==[0xa1,0x90,0xa2], ("reopen",m,[b[15] for b in packets])
+        sid=813
+        dm.send(dm_packet(ident,9,0xa1,sid))
+        dm.send(dm_packet(ident,9,0x90,sid,1))
+        time.sleep(1.85)
+        packets=collect(ds,b"DSVT",sid)
+        assert voice_ids(packets)==[0,1,2] and len(ds_ends(packets))==1, ("DMR timeout",voice_ids(packets),len(ds_ends(packets)))
+        dm.send(dm_packet(ident,9,0xa1,sid))
+        dm.send(dm_packet(ident,9,0x90,sid,1))
+        dm.send(dm_packet(ident,9,0xa2,sid))
+        packets=collect(ds,b"DSVT",sid)
+        assert voice_ids(packets)==[0,1,2] and len(ds_ends(packets))==1, "DMR reopen failed"
+        print("Lost terminators: two adjacent DExtra streams and one DMR stream closed and reopened with same IDs; ambiguous gap discarded.")
+
+        # Same socket/port and same stream ID re-used on the other protocol.
+        # The original protocol must not retain stale ownership of the module.
+        _,observer,dr,mid,_=stations[2]
+        with client(ports["DEXTRA"]) as mixed:
+            ds_link(mixed,"N0MIX","C")
+            sid=821
+            mixed.send(ds_packet("C",sid))
+            send_ds(mixed,sid,range(3),"C")
+            mixed.send(ds_packet("C",sid,3,end=True))
+            packets=collect(dr,b"DMRD",sid)
+            assert [b[15] for b in packets]==[0xa1,0x90,0xa2]
+            collect(observer,b"DSVT",sid)
+            mixed.connect(("127.0.0.1",ports["DMRMMDVM"]))
+            dm_link(mixed,mid,"C")
+            mixed.send(dm_packet(mid,9,0xa1,sid))
+            time.sleep(.08)
+            mixed.connect(("127.0.0.1",ports["DEXTRA"]))
+            mixed.send(ds_packet("C",sid,1,end=True))
+            time.sleep(.08)
+            mixed.connect(("127.0.0.1",ports["DMRMMDVM"]))
+            mixed.send(dm_packet(mid,9,0x90,sid,1))
+            mixed.send(dm_packet(mid,9,0xa2,sid))
+            packets=collect(observer,b"DSVT",sid)
+            assert voice_ids(packets)==[0,1,2] and len(ds_ends(packets))==1, ("cross-protocol reuse",voice_ids(packets))
+        print("Same endpoint and SID reused across protocols: stale DExtra terminator ignored.")
+
 with tempfile.TemporaryDirectory(prefix="xlxd-software-smoke-") as td:
     work=pathlib.Path(td)
     shutil.copytree(root/"xlxd/src",work/"src",ignore=shutil.ignore_patterns("*.o","xlxd","xlxd-software",".software-obj*"))

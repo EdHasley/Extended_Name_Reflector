@@ -285,7 +285,7 @@ bool CDmrmmdvmProtocol::OnDvHeaderPacketIn(CDvHeaderPacket *Header, const CIp &I
     CCallsign via(Header->GetRpt1Callsign());
 
     // find the stream
-    CPacketStream *stream = GetStream(Header->GetStreamId());
+    CPacketStream *stream = GetStream(Header->GetStreamId(), &Ip);
     if ( stream == NULL )
     {
         // no stream open yet, open a new one
@@ -641,7 +641,8 @@ bool CDmrmmdvmProtocol::IsValidDvHeaderPacket(const CBuffer &Buffer, CDvHeaderPa
                 uint32 uiDstId = MAKEDWORD(MAKEWORD(Buffer.data()[10],Buffer.data()[9]),MAKEWORD(Buffer.data()[8],0));
                 uint32 uiRptrId = MAKEDWORD(MAKEWORD(Buffer.data()[14],Buffer.data()[13]),MAKEWORD(Buffer.data()[12],Buffer.data()[11]));
                 //uint8 uiVoiceSeq = (Buffer.data()[15] & 0x0F);
-                uint32 uiStreamId = *(uint32 *)(&Buffer.data()[16]);
+                uint16 uiStreamId = uint16(Buffer.data()[16]) | (uint16(Buffer.data()[17]) << 8);
+                if (!uiStreamId) return false;
                 
                 // call type
                 *CallType = uiCallType;
@@ -706,7 +707,9 @@ bool CDmrmmdvmProtocol::IsValidDvFramePacket(const CBuffer &Buffer, CDvFramePack
             //uint32 uiDstId = MAKEDWORD(MAKEWORD(Buffer.data()[10],Buffer.data()[9]),MAKEWORD(Buffer.data()[8],0));
             //uint32 uiRptrId = MAKEDWORD(MAKEWORD(Buffer.data()[14],Buffer.data()[13]),MAKEWORD(Buffer.data()[12],Buffer.data()[11]));
             uint8 uiVoiceSeq = (Buffer.data()[15] & 0x0F);
-            uint32 uiStreamId = *(uint32 *)(&Buffer.data()[16]);
+            if (uiVoiceSeq >= 6) return false;
+            uint16 uiStreamId = uint16(Buffer.data()[16]) | (uint16(Buffer.data()[17]) << 8);
+            if (!uiStreamId) return false;
            
             // crack payload
             uint8 dmrframe[33];
@@ -790,7 +793,8 @@ bool CDmrmmdvmProtocol::IsValidDvLastFramePacket(const CBuffer &Buffer, CDvLastF
                 //uint32 uiDstId = MAKEDWORD(MAKEWORD(Buffer.data()[10],Buffer.data()[9]),MAKEWORD(Buffer.data()[8],0));
                 //uint32 uiRptrId = MAKEDWORD(MAKEWORD(Buffer.data()[14],Buffer.data()[13]),MAKEWORD(Buffer.data()[12],Buffer.data()[11]));
                 //uint8 uiVoiceSeq = (Buffer.data()[15] & 0x0F);
-                uint32 uiStreamId = *(uint32 *)(&Buffer.data()[16]);
+                uint16 uiStreamId = uint16(Buffer.data()[16]) | (uint16(Buffer.data()[17]) << 8);
+                if (!uiStreamId) return false;
                 
                 // dummy ambe
                 uint8 ambe[9];

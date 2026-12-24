@@ -329,7 +329,7 @@ bool CDextraProtocol::OnDvHeaderPacketIn(CDvHeaderPacket *Header, const CIp &Ip)
     bool newstream = false;
     
     // find the stream
-    CPacketStream *stream = GetStream(Header->GetStreamId());
+    CPacketStream *stream = GetStream(Header->GetStreamId(), &Ip);
     if ( stream == NULL )
     {
         // no stream open yet, open a new one
@@ -440,11 +440,12 @@ CDvHeaderPacket *CDextraProtocol::IsValidDvHeaderPacket(const CBuffer &Buffer)
     CDvHeaderPacket *header = NULL;
     
     if ( (Buffer.size() == 56) && (Buffer.Compare((uint8 *)"DSVT", 4) == 0) &&
-         (Buffer.data()[4] == 0x10) && (Buffer.data()[8] == 0x20) )
+         (Buffer.data()[4] == 0x10) && (Buffer.data()[8] == 0x20) &&
+         Buffer.data()[14] == 0x80 && (Buffer.data()[12] || Buffer.data()[13]) )
     {
         // create packet
         header = new CDvHeaderPacket((struct dstar_header *)&(Buffer.data()[15]),
-                                *((uint16 *)&(Buffer.data()[12])), 0x80);
+                                (uint16(Buffer.data()[12]) | (uint16(Buffer.data()[13]) << 8)), 0x80);
         // check validity of packet
         if ( !header->IsValid() )
         {
@@ -461,11 +462,11 @@ CDvFramePacket *CDextraProtocol::IsValidDvFramePacket(const CBuffer &Buffer)
     
     if ( (Buffer.size() == 27) && (Buffer.Compare((uint8 *)"DSVT", 4) == 0) &&
          (Buffer.data()[4] == 0x20) && (Buffer.data()[8] == 0x20) &&
-         ((Buffer.data()[14] & 0x40) == 0) )
+         (Buffer.data()[14] <= 20) && (Buffer.data()[12] || Buffer.data()[13]) )
     {
         // create packet
         dvframe = new CDvFramePacket((struct dstar_dvframe *)&(Buffer.data()[15]),
-                                     *((uint16 *)&(Buffer.data()[12])), Buffer.data()[14]);
+                                     (uint16(Buffer.data()[12]) | (uint16(Buffer.data()[13]) << 8)), Buffer.data()[14] & 0x1F);
         // check validity of packet
         if ( !dvframe->IsValid() )
         {
@@ -482,11 +483,12 @@ CDvLastFramePacket *CDextraProtocol::IsValidDvLastFramePacket(const CBuffer &Buf
     
     if ( (Buffer.size() == 27) && (Buffer.Compare((uint8 *)"DSVT", 4) == 0) &&
          (Buffer.data()[4] == 0x20) && (Buffer.data()[8] == 0x20) &&
-         ((Buffer.data()[14] & 0x40) != 0) )
+         ((Buffer.data()[14] & 0x40) != 0) &&
+         ((Buffer.data()[14] & 0xBF) <= 20) && (Buffer.data()[12] || Buffer.data()[13]) )
     {
         // create packet
         dvframe = new CDvLastFramePacket((struct dstar_dvframe *)&(Buffer.data()[15]),
-                                         *((uint16 *)&(Buffer.data()[12])), Buffer.data()[14]);
+                                         (uint16(Buffer.data()[12]) | (uint16(Buffer.data()[13]) << 8)), Buffer.data()[14] & 0x1F);
         // check validity of packet
         if ( !dvframe->IsValid() )
         {

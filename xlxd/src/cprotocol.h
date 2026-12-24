@@ -103,7 +103,8 @@ protected:
     virtual void OnDvLastFramePacketIn(CDvLastFramePacket *, const CIp * = NULL);
     
     // stream handle helpers
-    CPacketStream *GetStream(uint16, const CIp * = NULL);
+    CPacketStream *GetStream(uint16, const CIp *);
+    void FinishStream(CPacketStream *);
     void CheckStreamsTimeout(void);
     
     // queue helper

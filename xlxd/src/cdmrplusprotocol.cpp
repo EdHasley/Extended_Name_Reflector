@@ -210,7 +210,7 @@ bool CDmrplusProtocol::OnDvHeaderPacketIn(CDvHeaderPacket *Header, const CIp &Ip
     bool newstream = false;
     
     // find the stream
-    CPacketStream *stream = GetStream(Header->GetStreamId());
+    CPacketStream *stream = GetStream(Header->GetStreamId(), &Ip);
     if ( stream == NULL )
     {
         // no stream open yet, open a new one

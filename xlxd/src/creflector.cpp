@@ -300,6 +300,11 @@ void CReflector::CloseStream(CPacketStream *stream)
             std::cout << "Closing stream of module " << GetStreamModule(stream) << std::endl;
         }
 
+#ifdef XLXD_SOFTWARE_AMBE
+        stream->Close();
+        stream->Unlock();
+        ReleaseClients();
+#else
         // release clients
         ReleaseClients();
         
@@ -310,8 +315,7 @@ void CReflector::CloseStream(CPacketStream *stream)
         
         // and stop the queue
         stream->Close();
-
-
+#endif
     }
 }
 

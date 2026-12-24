@@ -169,76 +169,69 @@ void CProtocol::OnDvLastFramePacketIn(CDvLastFramePacket *Frame, const CIp *Ip)
         stream->Push(Frame);
         stream->Unlock();
 
-        // wait stream queue is empty, same as done in CloseStream(), but we need it before HandleQueue()
-        bool bEmpty = false;
-        do
-        {
-            stream->Lock();
-            // do not use stream->IsEmpty() has this "may" never succeed
-            // and anyway, the DvLastFramPacket short-circuit the transcoder
-            // loop queues
-            bEmpty = stream->empty();
-            stream->Unlock();
-            if ( !bEmpty )
-            {
-                // wait a bit
-                CTimePoint::TaskSleepFor(10);
-            }
-        } while (!bEmpty);
-
-        // handle queue from reflector a bit earlier, before closing the stream,
-        // this avoid last packets to be sent back to transmitting client (master)
-        HandleQueue();
-        
-        // and close the stream
-        g_Reflector.CloseStream(stream);
+        FinishStream(stream);
     }
 }
 
-////////////////////////////////////////////////////////////////////////////////////////
-// stream handle helpers
+// Drop every cached reference before the module can be reopened by another
+// protocol. Only this protocol's task thread mutates its stream cache.
+void CProtocol::FinishStream(CPacketStream *stream)
+{
+    for (auto it = m_Streams.begin(); it != m_Streams.end(); ) {
+        if (*it == stream) it = m_Streams.erase(it);
+        else ++it;
+    }
+    bool empty;
+    do {
+        stream->Lock();
+        empty = stream->empty();
+        stream->Unlock();
+        if (!empty) CTimePoint::TaskSleepFor(10);
+    } while (!empty);
+    HandleQueue();
+    g_Reflector.CloseStream(stream);
+}
 
 CPacketStream *CProtocol::GetStream(uint16 uiStreamId, const CIp *Ip)
 {
-    CPacketStream *stream = NULL;
-
-    // find if we have a stream with same streamid in our cache
-    for ( int i = 0; (i < m_Streams.size()) && (stream == NULL); i++ )
-    {
-        if ( m_Streams[i]->GetStreamId() == uiStreamId )
-        {
-            // if Ip not NULL, also check if IP match
-            if ( (Ip != NULL) && (m_Streams[i]->GetOwnerIp() != NULL) )
-            {
-                if ( *Ip == *(m_Streams[i]->GetOwnerIp()) )
-                {
-                    stream = m_Streams[i];
-                }
-            }
-        }
+    if (!Ip || !uiStreamId) return NULL;
+    for (auto *candidate : m_Streams) {
+        candidate->Lock();
+        const CIp *owner = candidate->GetOwnerIp();
+        const bool match = candidate->IsOpen() &&
+            candidate->GetStreamId() == uiStreamId && owner && *Ip == *owner;
+        candidate->Unlock();
+        if (match) return candidate;
     }
-    // done
-    return stream;
+    return NULL;
 }
 
 void CProtocol::CheckStreamsTimeout(void)
 {
-    for ( int i = 0; i < m_Streams.size(); i++ )
-    {
-        // time out ?
-        m_Streams[i]->Lock();
-        if ( m_Streams[i]->IsExpired() )
-        {
-            // yes, close it
-            m_Streams[i]->Unlock();
-            g_Reflector.CloseStream(m_Streams[i]);
-            // and remove it
-            m_Streams.erase(m_Streams.begin()+i);
+    // Erasing must not skip the next entry when adjacent streams expire.
+    size_t i = 0;
+    while (i < m_Streams.size()) {
+        auto *stream = m_Streams[i];
+        stream->Lock();
+        const bool expired = stream->IsExpired();
+        if (!expired) { stream->Unlock(); ++i; continue; }
+#ifdef XLXD_SOFTWARE_AMBE
+        // End local DExtra/MMDVM streams explicitly on lost terminators.
+        // Do not synthesize XLX-peer or other protocol-specific endings.
+        auto *owner = stream->GetOwnerClient();
+        if (stream->IsOpen() && owner &&
+            (owner->GetProtocol() == PROTOCOL_DEXTRA ||
+             owner->GetProtocol() == PROTOCOL_DMRMMDVM)) {
+            dstar_dvframe empty = {};
+            stream->Push(new CDvLastFramePacket(&empty, stream->GetStreamId(), 0xFF));
+            stream->Unlock();
+            FinishStream(stream);
+            continue;
         }
-        else
-        {
-            m_Streams[i]->Unlock();
-        }
+#endif
+        stream->Unlock();
+        m_Streams.erase(m_Streams.begin()+i);
+        g_Reflector.CloseStream(stream);
     }
 }
 
